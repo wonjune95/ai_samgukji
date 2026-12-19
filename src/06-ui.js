@@ -198,7 +198,7 @@ const UI={
  },
  pick(wx,wy){
   const g=this.g,r=this.r,z=r.cam.z,q=r.project(wx,wy,0);let best=null,bd=1e9;
-  const ok=e=>e.p===ME||g.observer||(e.kind==='b'?e.seen:g.tileVis(e.x,e.y));
+  const ok=e=>e.p===ME||g.observer||(e.kind==='b'?e.seen:e.kind==='u'?g.seeU(e):g.tileVis(e.x,e.y));
   for(const u of g.units){if(!ok(u))continue;const hs=u.air?46:Math.max(14,u.r*1.5);let m=1e9;for(const h of [0,hs*.5,hs]){const p=r.project(u.x,u.y,h);m=Math.min(m,hyp(p[0]-q[0],p[1]-q[1]))}const d=m-(u.r*1.25+8)*z;if(d<0&&d<bd){bd=d;best=u}}
   if(best)return best;
   for(const b of g.blds){if(!ok(b))continue;if(wx>=b.tx*T&&wx<=(b.tx+b.w)*T&&wy>=b.ty*T&&wy<=(b.ty+b.h)*T)return b;if(r.is3D){const p=r.project(b.x,b.y,b.def.role==='hq'?60:38);if(hyp(p[0]-q[0],p[1]-q[1])<b.r*.88*z)return b}}
@@ -368,7 +368,14 @@ const UI={
    if(us.some(u=>u.def.dmg&&!u.def.worker))put(4,{key:'p',label:'순찰',desc:'현재 위치와 지정 지점을 왕복하며 적을 공격합니다.',fn:()=>{this.mode={t:'patrol'}},on:this.mode&&this.mode.t==='patrol'});
    put(1,{key:'s',label:'정지',desc:'현재 명령을 취소합니다.',fn:()=>g.cmdStop(this.myUnits())});
    if(us.every(u=>u.def.worker))put(3,{key:'b',label:'건설',desc:'건설할 건물을 선택합니다.',fn:()=>{this.menu='build'}});
-   const sk=us.find(u=>u.def.skill);if(sk){const S2=SKILL[sk.def.skill],ready=us.some(u=>u.def.skill===sk.def.skill&&!(u.skillCd>0));put(5,{key:'t',label:S2.name,desc:S2.desc,enabled:ready,reason:'재사용 대기 중입니다.',on:sk.deployed,fn:()=>{g.cmdSkill(this.myUnits().filter(u=>u.def.skill===sk.def.skill));this.ack('atk')}})}
+   const sk=us.find(u=>u.def.skill&&(!SKILL[u.def.skill].spec||p.spec[SKILL[u.def.skill].spec]));if(sk){
+    const S2=SKILL[sk.def.skill];
+    if(sk.def.fac==='gpt'&&(S2.energy||sk.def.skill==='gpt_anchor')){
+     const list=us.filter(u=>u.def.skill===sk.def.skill),available=list.filter(u=>!u.dead&&!u.stowed&&!(u.skillCd>0)&&!(u.gptAnchorEnd>g.tick)),ready=available.some(u=>!S2.energy||(u.energy||0)>=S2.energy);
+     const reason=ready?null:available.length&&S2.energy?'에너지가 부족합니다. 필요 에너지: '+S2.energy+'.':list.some(u=>u.gptAnchorEnd>g.tick)?'태세 전환 중입니다.':'재사용 대기 중입니다.';
+     put(5,{key:'t',label:S2.name,desc:S2.desc+(S2.energy&&!S2.desc.includes('에너지')?' 에너지 '+S2.energy+' 소모.':''),enabled:ready,reason,gptState:reason,on:list.some(u=>u.gptAnchored),fn:()=>{g.cmdSkill(this.myUnits().filter(u=>u.def.skill===sk.def.skill));this.ack('atk')}});
+    }else{const ready=us.some(u=>u.def.skill===sk.def.skill&&!(u.skillCd>0));put(5,{key:'t',label:S2.name,desc:S2.desc,enabled:ready,reason:'재사용 대기 중입니다.',on:sk.deployed||sk.bur,fn:()=>{g.cmdSkill(this.myUnits().filter(u=>u.def.skill===sk.def.skill));this.ack('atk')}})}
+   }
   }else if(bs.length){
    const b=bs[0],d=b.def;
    if(!b.built){put(8,{key:'c',label:'취소',desc:'건설을 취소하고 비용의 75%를 돌려받습니다.',fn:()=>{g.cancelBuild(b);this.setSel([])}});return out}
@@ -386,6 +393,7 @@ const UI={
     const line=(id,list,cur,slot,key)=>{const pending=g.blds.some(o=>o.p===ME&&o.q.some(q=>q.kind==='r'&&q.line===id)),lvl=cur+(pending?1:0);if(lvl>=list.length)return;const r=list[lvl],reason=b.q.length?'연구가 진행 중입니다.':cost(r);put(slot,{key,label:r.name,def:r,enabled:!reason,reason,fn:()=>g.research(b,id)})};
     line('atk',RESEARCH,p.atk,0,'q');line('arm',ARMOR,p.arm,1,'w');
    }
+   (SPEC[p.fac]||[]).forEach((r,i)=>{if((r.at||'tech')!==d.role||p.spec[r.k]||g.blds.some(o=>o.p===ME&&o.q.some(q=>q.kind==='r'&&q.line==='s'+i)))return;const reason=b.q.length?'대기열이 비어 있어야 연구할 수 있습니다.':cost(r);put(2+i,{key:['e','r','a','s','d','z'][i],label:r.name,def:r,enabled:!reason,reason,fn:()=>g.research(b,'s'+i)})});
   }
   return out;
  },
@@ -451,14 +459,15 @@ const UI={
   if(e.kind==='r'){$('portI').removeAttribute('src');$('line').textContent='';el.innerHTML=`<div class="info"><h3>${e.type==='c'?'컴퓨트 노드':'데이터 레이크'}</h3><p>일꾼으로 채취합니다. 남은 양 <b id="rAmt"></b></p></div>`;return}
   const d=e.def,own=e.p===ME;
   let stats='';
-  if(d.dmg)stats+=`<span>공격<b>${Math.round(d.dmg)}</b></span><span>주기<b>${d.cd}초</b></span><span>사거리<b>${d.rng}</b></span>`;
+  if(d.dmg)stats+=d.fac==='gpt'&&d.skill==='gpt_anchor'?`<span>공격<b id="gptDamageT"></b></span><span>주기<b id="gptPeriodT"></b></span><span>사거리<b id="gptRangeT"></b></span><span>태세<b id="gptAnchorT"></b></span>`:`<span>공격<b>${Math.round(d.dmg)}</b></span><span>주기<b>${d.cd}초</b></span><span>사거리<b>${d.rng}</b></span>`;
   if(d.spd)stats+=`<span>속도<b>${d.spd}</b></span>`;
   if(d.heal)stats+=`<span>회복<b>초당 ${d.heal.amt}</b></span>`;
+  if(d.fac==='gpt'&&d.energy)stats+='<span>에너지<b id="gptEnergyT"></b></span>';
   if(d.skill==='cargo')stats+=`<span>탑재<b id="cargoN">0</b></span>`;
   if(d.tags)stats+=`<span>유형<b>${d.tags.includes('armored')?'중장갑':d.tags.includes('mech')?'기계':'경장갑'}${d.air?'·공중':''}</b></span>`;
   const pi=$('portI');pi.src=iconURL(d.key,color,180);if(own&&e.kind==='u'){const L=LINES[d.fac].sel;$('line').textContent=L[e.id%L.length]}else $('line').textContent='';AudioFX.voice&&own&&e.kind==='u'&&AudioFX.voice(d.fac);
   el.innerHTML=`<div class="info"><h3>${d.name}</h3><p>${own?d.desc:(FAC[d.fac].name+' 진영')}</p>
-   <div class="bar"><i id="hpB"></i></div>${d.sh?'<div class="bar"><i id="shB" style="background:#8fd6ff"></i></div>':''}
+   <div class="bar"><i id="hpB"></i></div>${d.sh?'<div class="bar"><i id="shB" style="background:#8fd6ff"></i></div>':''}${d.fac==='gpt'&&d.energy?'<div class="bar" id="gptEnergyW" aria-label="에너지"><i id="gptEnergyB" style="background:#d5b3ff"></i></div>':''}
    <div class="stats"><span>체력<b id="hpT"></b></span>${stats}</div>
    ${e.kind==='b'?'<div class="queue" id="que"></div><div class="bar" id="pgW" hidden><i id="pgB" style="background:var(--pearl)"></i></div>':''}</div>`;
   if(e.kind==='b'){const q=$('que');e.q.forEach((it,i)=>{const b=document.createElement('button');b.className='mem';b.title='취소';b.innerHTML=it.kind==='u'?`<img alt="${UNIT[it.key].name}" src="${iconURL(it.key,color)}">`:'<span style="font-size:10px">연구</span>';b.onclick=()=>{if(e.p===ME){g.cancelQ(e,i);this.hudK=''}};q.appendChild(b)})}
@@ -469,11 +478,16 @@ const UI={
   const f=Math.max(0,e.hp/e.def.hp),b=$('hpB');if(!b)return;b.style.width=(f*100)+'%';b.style.background=f>.5?'#7be08f':f>.25?'#ffc765':'#ff6b6b';
   $('hpT').textContent=Math.ceil(e.hp)+'/'+e.def.hp+(e.def.sh?' · 보호막 '+Math.ceil(e.sh):'');
   const s=$('shB');if(s)s.style.width=(e.sh/e.def.sh*100)+'%';
+  if(e.def.fac==='gpt'&&e.def.energy){const cap=this.g.gptEnergyMax(e),energy=Math.max(0,e.energy||0),v=Math.floor(energy)+'/'+cap,bar=$('gptEnergyB'),txt=$('gptEnergyT');if(txt)txt.textContent=v;if(bar){bar.style.width=Math.min(100,energy/cap*100)+'%';$('gptEnergyW').title='에너지 '+v+' · 시간이 지나면 회복됩니다.'}}
+  if(e.def.fac==='gpt'&&e.def.skill==='gpt_anchor'){
+   const anchored=!!e.gptAnchored,p=this.g.p[e.p],turning=e.gptAnchorEnd>this.g.tick,A=SKILL.gpt_anchor;
+   const set=(id,v)=>{const el=$(id);if(el)el.textContent=v};set('gptDamageT',Math.round(e.def.dmg*(1+.15*p.atk)*(anchored?A.dmgMul:1)*10)/10);set('gptPeriodT',(Math.round(e.def.cd*(anchored?A.cdMul:1)*100)/100)+'초');set('gptRangeT',this.g.rngOf(e));set('gptAnchorT',turning?(e.gptAnchorTo?'정박 전환 중':'기동 전환 중')+' '+(Math.ceil((e.gptAnchorEnd-this.g.tick)/TPS*10)/10)+'초':anchored?'정박':'기동');
+  }
   if(e.kind==='b'){const w=$('pgW');if(!e.built){w.hidden=false;$('pgB').style.width=(e.prog*100)+'%'}else if(e.q.length){w.hidden=false;$('pgB').style.width=(e.q[0].t/e.q[0].dur*100)+'%'}else if(e.modeT>0){w.hidden=false;$('pgB').style.width=((5-e.modeT)/5*100)+'%'}else w.hidden=true}
  },
  renderCard(){
   const card=this.cardFor(),host=$('cmd');
-  const k=card.map(b=>b?[b.key,b.enabled!==false,!!b.on].join():'_').join('|');
+  const k=card.map(b=>b?[b.key,b.enabled!==false,!!b.on].join()+(b.gptState?'|'+b.gptState:''):'_').join('|');
   this.card=card.filter(Boolean);
   if(k===this.cardK)return;this.cardK=k;host.innerHTML='';
   const g=this.g,color=g.p[ME].color;

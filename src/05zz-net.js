@@ -1,10 +1,10 @@
 // 온라인 대전: 게시 페이지의 room 기능 위에서 명령만 주고받는 락스텝 동기화
 // TURN·DELAY: 자체 서버 연결에서는 Net.init이 더 짧은 값으로 바꾸고, 입력 지연은 왕복 시간에 맞춰 DELAY 이상으로 조절한다(claude.ai room은 전송 빈도 제한을 알 수 없어 기본값 고정)
 let TURN=6,DELAY=3;
-const NET_V='aisg14',NET_CMDS=new Set(['cmdMove','cmdPatrol','cmdAttack','cmdHold','cmdStop','cmdGather','cmdRepair','cmdSkill','cmdBuild','train','research','cancelQ','cancelBuild','setMode','castAbility','propose','betray','concede','setRally']);
+const NET_V='aisg15',NET_CMDS=new Set(['cmdMove','cmdPatrol','cmdAttack','cmdHold','cmdStop','cmdGather','cmdRepair','cmdSkill','cmdBuild','train','research','cancelQ','cancelBuild','setMode','castAbility','propose','betray','concede','setRally']);
 const NET_RET={train:'ok',research:'ok',castAbility:true,propose:'ok',cmdBuild:true};
 // 온라인 명령·공유 리플레이의 인수 검증(둘 다 신뢰하지 않는 입력)
-const cmdOk=(name,a)=>!((name==='train'&&!Object.prototype.hasOwnProperty.call(UNIT,a[1]))||(name==='cmdBuild'&&!Object.prototype.hasOwnProperty.call(BLD,a[1]))||(name==='setMode'&&!['inf','mech','air'].includes(a[1]))||(name==='research'&&!['atk','arm'].includes(a[1]))||(name==='setRally'&&a[0].length===0));
+const cmdOk=(name,a)=>!((name==='train'&&!Object.prototype.hasOwnProperty.call(UNIT,a[1]))||(name==='cmdBuild'&&!Object.prototype.hasOwnProperty.call(BLD,a[1]))||(name==='setMode'&&!['inf','mech','air'].includes(a[1]))||(name==='research'&&!['atk','arm','s0','s1','s2','s3','s4','s5'].includes(a[1]))||(name==='setRally'&&a[0].length===0));
 // 순위표용 신원: 토큰은 서버에만 보내고 다른 참가자에게 공개하지 않는다
 const Ident={
  tok(){try{let t=localStorage.getItem('aisg-tok');if(!/^[a-f0-9]{32}$/.test(t||'')){t=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');localStorage.setItem('aisg-tok',t)}return t}catch(e){return null}},

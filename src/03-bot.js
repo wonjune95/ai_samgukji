@@ -11,7 +11,7 @@ class Bot{
   const pid=this.pid,p=g.p[pid],t=g.tick/TPS;
   const us=g.units.filter(u=>u.p===pid),bs=g.blds.filter(b=>b.p===pid);
   if(!bs.length||g.p[pid].out)return;
-  const workers=us.filter(u=>u.def.worker),scouts=us.filter(u=>u.def.key===this.fac+'_scout'),carriers=us.filter(u=>u.def.skill==='cargo'),army=us.filter(u=>!u.def.worker&&!u.dropJob&&u.def.skill!=='cargo'&&u.def.key!==this.fac+'_scout');
+  const workers=us.filter(u=>u.def.worker),scouts=us.filter(u=>u.def.key===this.fac+'_scout'),carriers=us.filter(u=>u.def.skill==='cargo'),army=us.filter(u=>!u.def.worker&&!u.dropJob&&!u.bur&&u.def.skill!=='cargo'&&u.def.key!==this.fac+'_scout');
   const has=r=>bs.some(b=>b.def.role===r&&b.built),count=r=>bs.filter(b=>b.def.role===r).length+workers.filter(w=>w.o&&w.o.t==='build'&&BLD[w.o.key].role===r).length;
   const hqs=bs.filter(b=>b.def.role==='hq'&&b.built),advs=bs.filter(b=>b.def.role==='adv'&&b.built),bars=bs.filter(b=>b.def.role==='bar'&&b.built),techs=bs.filter(b=>b.def.role==='tech'&&b.built);
   this.ctx={p,t,us,bs,workers,army,has,count,hqs,bars,techs,scouts,carriers,advs};
@@ -52,6 +52,7 @@ class Bot{
   else if(count('bar')<Math.min(4,this.cfg.maxBar)&&t>480*delay)this.tryBuild('bar');
   if(p.c>520&&count('bar')<Math.min(6,this.cfg.maxBar)&&bs.filter(x=>!x.built&&x.def.role==='bar').length+workers.filter(w=>w.o&&w.o.t==='build'&&BLD[w.o.key].role==='bar').length<1)this.tryBuild('bar');
   // 연구
+  for(const b of bs){if(!b.built||b.q.length)continue;(SPEC[this.fac]||[]).some((r,i)=>(r.at||'tech')===b.def.role&&!p.spec[r.k]&&t>(r.botT||200)*delay&&g.research(b,'s'+i)==='ok')}
   for(const b of techs){if(b.q.length||t<=200*delay)continue;if(g.research(b,'atk')!=='ok'&&t>320*delay)g.research(b,'arm')}
   // 생산
   this.scout();
@@ -73,7 +74,11 @@ class Bot{
   const k=this.fac+'_scout';this.scoutMade=this.scoutMade||0;
   if(!scouts.length&&this.scoutMade<2&&bars.length){const b=bars.find(x=>!x.q.length&&(!UNIT[k].mode||x.mode===UNIT[k].mode));if(b&&g.train(b,k)==='ok')this.scoutMade++}
   const pts=[...g.p.filter(q=>!q.out&&g.hostile(this.pid,q.id)).map(q=>q.home),...g.bases];
-  for(const s of scouts){if(s.o||!pts.length)continue;s.scoutI=(s.scoutI||0)+1;const q=pts[s.scoutI%pts.length];g.cmdMove([s],q.x*T+16,q.y*T+16,false)}
+  if(this.fac==='cla')for(const s of scouts){if(s.skillCd>0||g.onCtx(s))continue;let n=0;g.query(s.x,s.y,7*T,e=>{if(e.p===this.pid&&!e.def.worker&&!e.dead)n++});if(n>=5)g.cmdSkill([s])}
+  for(const s of scouts){
+   if(this.fac==='gem'&&s.def.skill==='gem_mine'&&s.skillCd<=0){const h=g.p[this.pid].home;let foe=false;g.query(s.x,s.y,8*T,e=>{if(g.hostile(this.pid,e.p)&&!e.dead&&!e.air)foe=true});if(foe||hyp(s.x-h.x*T,s.y-h.y*T)>20*T)g.cmdSkill([s])}
+   if(s.o||!pts.length)continue;s.scoutI=(s.scoutI||0)+1;const q=pts[s.scoutI%pts.length];g.cmdMove([s],q.x*T+16,q.y*T+16,false);
+  }
  }
  // 수송 견제: 지상 병력을 태워 맵 가장자리로 돌아 일꾼 지대에 내린다
  drop(){
@@ -111,7 +116,10 @@ class Bot{
   bars.forEach((b,i)=>{
    if(b.q.length>=1||g.rng()>this.cfg.prod)return;
    let order;
-   if(this.fac==='gpt')order=hasAdv?['gpt_tf','gpt_lance','gpt_arch','gpt_guard']:hasTech?['gpt_lance','gpt_arch','gpt_guard']:['gpt_guard'];
+   if(this.fac==='gpt'){
+    order=hasAdv?['gpt_tf','gpt_lance','gpt_arch','gpt_guard']:hasTech?['gpt_lance','gpt_arch','gpt_guard']:['gpt_guard'];
+    if(hasTech&&!this.ctx.army.some(u=>u.def.key==='gpt_heal')&&!bars.some(b=>b.q.some(q=>q.key==='gpt_heal')))order=['gpt_heal',...order];
+   }
    if(this.fac==='cla')order=hasAdv?['cla_beast','cla_spore','cla_spine','cla_swarm']:hasTech?['cla_acid','cla_spine','cla_swarm']:['cla_swarm'];
    if(this.fac==='gem'){
     let want=hasTech?['mech','inf',hasAdv?'air':'mech'][i%3]:'inf';if(antiAir&&want==='mech')want='inf';
@@ -132,10 +140,33 @@ class Bot{
   }
  }
  skills(){
-  const g=this.g,{army}=this.ctx,pid=this.pid,skilled=army.filter(u=>u.def.skill);if(!skilled.length)return;
+  const g=this.g,{army}=this.ctx,pid=this.pid;
+  // Claude 잠복: 크게 다친 스웜은 숨어서 재생하고, 회복했거나 탐지당해 맞고 있으면 올라온다
+  if(this.fac==='cla'&&this.ctx.p.spec.burrow)for(const u of this.ctx.us){if(u.def.skill!=='burrow'||u.summon||u.skillCd>0)continue;if(u.bur){if(u.hp>=u.def.hp*.9||(u.det&&g.tick-u.lastHit<45))g.cmdSkill([u])}else if(u.hp<u.def.hp*.35&&g.tick-u.lastHit<60)g.cmdSkill([u])}
+  const skilled=army.filter(u=>u.def.skill&&u.def.skill!=='burrow');if(!skilled.length)return;
   const near=(u,R)=>{let f=false;g.query(u.x,u.y,R,e=>{if(g.hostile(pid,e.p)&&!e.dead&&!e.air)f=true});if(!f)for(const b of g.blds)if(g.hostile(pid,b.p)&&hyp(b.x-u.x,b.y-u.y)<R){f=true;break}return f};
   for(const u of skilled){const sk=u.def.skill;
-   if(sk==='deploy'){if(u.deployT>0)continue;const n=near(u,9.5*T);if(!u.deployed&&n&&u.skillCd<=0)g.cmdSkill([u]);else if(u.deployed&&!near(u,12*T)&&u.skillCd<=0)g.cmdSkill([u])}
+   if(sk==='gpt_pulse'){
+    const s=SKILL.gpt_pulse;if(u.dead||u.skillCd>0||u.sh<s.cost)continue;let n=0;
+    g.query(u.x,u.y,s.r*T+24,e=>{if(!e.dead&&!e.stowed&&!e.air&&g.hostile(pid,e.p)&&!(e.hid&&!(e.det>>pid&1))&&hyp(e.x-u.x,e.y-u.y)-e.r<=s.r*T)n++});if(n>=2)g.cmdSkill([u]);continue;
+   }
+   if(sk==='gpt_recharge'){
+    const s=SKILL.gpt_recharge;if(u.dead||u.skillCd>0||!(u.energy>=s.energy))continue;let missing=0;
+    g.query(u.x,u.y,s.r*T,e=>{if(!e.dead&&!e.stowed&&e.p===pid&&e.def.sh&&(e.gptRechargeUntil||0)<=g.tick&&hyp(e.x-u.x,e.y-u.y)<=s.r*T)missing+=Math.min(s.amt,e.def.sh-e.sh)});if(missing>=s.amt*1.5)g.cmdSkill([u]);continue;
+   }
+   if(sk==='gpt_anchor'){
+    if(u.dead||u.dropJob||u.skillCd>0||u.gptAnchorEnd>g.tick||!g.p[pid].spec.gpt_anchor)continue;const R=(u.def.rng+SKILL.gpt_anchor.range)*T;let foe=false;
+    const consider=e=>{if(!e.dead&&!e.stowed&&!e.air&&g.hostile(pid,e.p)&&!(e.hid&&!(e.det>>pid&1))&&g.edgeDist(u,e)<=R)foe=true};g.query(u.x,u.y,R+48,consider);for(const b of g.blds)consider(b);
+    if(u.gptAnchored){if(this.state!=='attack'||!foe)g.cmdSkill([u])}else if(this.state==='attack'&&foe)g.cmdSkill([u]);continue;
+   }
+   if(sk==='think'){if(u.skillCd<=0&&u.tgt&&!u.tgt.dead&&g.edgeDist(u,u.tgt)<(u.def.rng+2)*T)g.cmdSkill([u])}
+   else if(sk==='deploy'){if(u.deployT>0)continue;const n=near(u,9.5*T);if(!u.deployed&&n&&u.skillCd<=0)g.cmdSkill([u]);else if(u.deployed&&!near(u,12*T)&&u.skillCd<=0)g.cmdSkill([u])}
+   else if(sk==='lockon'){if(u.skillCd<=0&&u.tgt&&!u.tgt.dead&&!(u.tgt.marked>0)&&(u.tgt.def.hp+(u.tgt.def.sh||0))>=140&&g.edgeDist(u,u.tgt)<8.5*T)g.cmdSkill([u])}
+   else if(sk==='salvage'){if(u.skillCd<=0&&u.hp<u.def.hp*.6)g.cmdSkill([u])}
+   else if(sk==='gem_emp'){if(u.skillCd<=0&&u.tgt&&!u.tgt.dead&&hyp(u.tgt.x-u.x,u.tgt.y-u.y)<6*T){let n=0;g.query(u.tgt.x,u.tgt.y,3.2*T,e=>{if(!e.dead&&g.hostile(pid,e.p))n++});if((u.tgt.sh||0)>30||n>=2)g.cmdSkill([u])}}
+   else if(sk==='gem_flak'){if(u.skillCd<=0&&u.tgt&&!u.tgt.dead&&u.tgt.air){let n=0;g.query(u.x,u.y,10*T,e=>{if(!e.dead&&e.air&&g.hostile(pid,e.p))n++});if(n>=2)g.cmdSkill([u])}}
+   else if(sk==='gem_nanite'){if(u.skillCd<=0&&u.hp>25){let n=0;g.query(u.x,u.y,4.5*T,e=>{if(e!==u&&e.p===pid&&!e.dead&&e.def.tags&&e.def.tags.includes('mech')&&e.hp<e.def.hp*.85)n++});if(n>=2)g.cmdSkill([u])}}
+   else if(sk==='gem_cloak'){if(u.skillCd<=0&&g.p[pid].spec.gem_cloak&&u.tgt&&!u.tgt.dead&&!u.hid)g.cmdSkill([u])}
    else if(u.skillCd<=0&&u.tgt&&!u.tgt.dead){if(sk==='molt'){if(u.hp<u.def.hp*.5)g.cmdSkill([u])}else if(u.hp>u.def.hp*.5)g.cmdSkill([u])}
   }
  }
